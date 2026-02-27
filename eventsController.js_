@@ -1,0 +1,335 @@
+const Event = require('../models/Event');
+const Workspace = require('../models/Workspace');
+const logger = require('../utils/logger');
+
+exports.createEvent = async (req, res) => {
+  try {
+    const {
+      title,
+      description,
+      startTime,
+      endTime,
+      reminder,
+      location,
+      eventType,
+      category,
+      workspaceId,
+      priority,
+      isAllDay,
+      color,
+    } = req.body;
+
+    if (!title || !startTime || !endTime || !workspaceId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide all required fields',
+      });
+    }
+
+    // Validate time
+    const start = new Date(startTime);
+    const end = new Date(endTime);
+
+    if (start >= end) {
+      return res.status(400).json({
+        success: false,
+        message: 'End time must be after start time',
+      });
+    }
+
+    // Verify workspace exists
+    const workspace = await Workspace.findById(workspaceId);
+    if (!workspace) {
+      return res.status(404).json({
+        success: false,
+        message: 'Workspace not found',
+      });
+    }
+
+    const event = await Event.create({
+      title: title.trim(),
+      description: description ? description.trim() : '',
+      startTime: start,
+      endTime: end,
+      reminder: reminder || '15min',
+      location: location || null,
+      eventType: eventType || 'task',
+      category: category || 'shared',
+      priority: priority || 'medium',
+      isAllDay: isAllDay || false,
+      color: color || '#007bff',
+      createdBy: req.user.userId,
+      workspace: workspaceId,
+      attendees: [
+        {
+          userId: req.user.userId,
+          status: 'accepted',
+        },
+      ],
+    });
+
+    await event.populate(['createdBy', 'workspace']);
+
+    logger.info(`Event created: ${event._id}`);
+
+    res.status(201).json({
+      success: true,
+      message: 'Event created successfully',
+      event,
+    });
+  } catch (error) {
+    logger.error(`Create event error: ${error.message}`);
+    res.status(500).json({
+      success: false,
+      message: 'Error creating event',
+      error: error.message,
+    });
+  }
+};
+
+exports.getEvents = async (req, res) => {
+  try {
+    const { workspaceId, startDate, endDate, category, isCompleted, sort } =
+      req.query;
+
+    let query = {};
+
+    if (workspaceId) {
+      query.workspace = workspaceId;
+    }
+
+    if (startDate || endDate) {
+      query.startTime = {};
+      if (startDate) query.startTime.$gte = new Date(startDate);
+      if (endDate) query.startTime.$lte = new Date(endDate);
+    }
+
+    if (category) {
+      query.category = category;
+    }
+
+    if (isCompleted !== undefined) {
+      query.isCompleted = isCompleted === 'true';
+    }
+
+    let sortOption = { startTime: 1 };
+    if (sort === 'priority') {
+      sortOption = { priority: -1, startTime: 1 };
+    } else if (sort === 'newest') {
+      sortOption = { createdAt: -1 };
+    }
+
+    const events = await Event.find(query)
+      .populate('createdBy', 'username fullName avatar')
+      .sort(sortOption)
+      .lean();
+
+    res.status(200).json({
+      success: true,
+      count: events.length,
+      events,
+    });
+  } catch (error) {
+    logger.error(`Get events error: ${error.message}`);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching events',
+      error: error.message,
+    });
+  }
+};
+
+exports.getEventById = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const event = await Event.findById(id)
+      .populate('createdBy', 'username fullName avatar email')
+      .populate('workspace');
+
+    if (!event) {
+      return res.status(404).json({
+        success: false,
+        message: 'Event not found',
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      event,
+    });
+  } catch (error) {
+    logger.error(`Get event error: ${error.message}`);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching event',
+      error: error.message,
+    });
+  }
+};
+
+exports.updateEvent = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const updateData = req.body;
+
+    const event = await Event.findById(id);
+
+    if (!event) {
+      return res.status(404).json({
+        success: false,
+        message: 'Event not found',
+      });
+    }
+
+    // Check permissions
+    if (event.createdBy.toString() !== req.user.userId) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to update this event',
+      });
+    }
+
+    // Validate times if they're being updated
+    if (updateData.startTime && updateData.endTime) {
+      const start = new Date(updateData.startTime);
+      const end = new Date(updateData.endTime);
+
+      if (start >= end) {
+        return res.status(400).json({
+          success: false,
+          message: 'End time must be after start time',
+        });
+      }
+    }
+
+    const updatedEvent = await Event.findByIdAndUpdate(id, updateData, {
+      new: true,
+      runValidators: true,
+    })
+      .populate('createdBy')
+      .populate('workspace');
+
+    logger.info(`Event updated: ${id}`);
+
+    res.status(200).json({
+      success: true,
+      message: 'Event updated successfully',
+      event: updatedEvent,
+    });
+  } catch (error) {
+    logger.error(`Update event error: ${error.message}`);
+    res.status(500).json({
+      success: false,
+      message: 'Error updating event',
+      error: error.message,
+    });
+  }
+};
+
+exports.deleteEvent = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const event = await Event.findById(id);
+
+    if (!event) {
+      return res.status(404).json({
+        success: false,
+        message: 'Event not found',
+      });
+    }
+
+    if (event.createdBy.toString() !== req.user.userId) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to delete this event',
+      });
+    }
+
+    await Event.findByIdAndDelete(id);
+
+    logger.info(`Event deleted: ${id}`);
+
+    res.status(200).json({
+      success: true,
+      message: 'Event deleted successfully',
+    });
+  } catch (error) {
+    logger.error(`Delete event error: ${error.message}`);
+    res.status(500).json({
+      success: false,
+      message: 'Error deleting event',
+      error: error.message,
+    });
+  }
+};
+
+exports.toggleEventCompletion = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const event = await Event.findById(id);
+
+    if (!event) {
+      return res.status(404).json({
+        success: false,
+        message: 'Event not found',
+      });
+    }
+
+    event.isCompleted = !event.isCompleted;
+    await event.save();
+
+    logger.info(`Event completion toggled: ${id}`);
+
+    res.status(200).json({
+      success: true,
+      message: 'Event status updated',
+      event,
+    });
+  } catch (error) {
+    logger.error(`Toggle event error: ${error.message}`);
+    res.status(500).json({
+      success: false,
+      message: 'Error updating event',
+      error: error.message,
+    });
+  }
+};
+
+exports.getUpcomingEvents = async (req, res) => {
+  try {
+    const { workspaceId, days = 7 } = req.query;
+
+    const now = new Date();
+    const futureDate = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+
+    let query = {
+      startTime: { $gte: now, $lte: futureDate },
+      isCompleted: false,
+    };
+
+    if (workspaceId) {
+      query.workspace = workspaceId;
+    }
+
+    const events = await Event.find(query)
+      .populate('createdBy', 'username fullName avatar')
+      .sort({ startTime: 1 })
+      .lean();
+
+    res.status(200).json({
+      success: true,
+      count: events.length,
+      events,
+    });
+  } catch (error) {
+    logger.error(`Get upcoming events error: ${error.message}`);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching upcoming events',
+      error: error.message,
+    });
+  }
+};

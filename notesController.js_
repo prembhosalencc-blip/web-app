@@ -1,0 +1,263 @@
+const Note = require('../models/Note');
+const Workspace = require('../models/Workspace');
+const logger = require('../utils/logger');
+
+exports.createNote = async (req, res) => {
+  try {
+    const { title, description, tags, category, workspaceId, color } = req.body;
+
+    if (!title || !description || !workspaceId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide title, description, and workspace',
+      });
+    }
+
+    // Verify user has access to workspace
+    const workspace = await Workspace.findById(workspaceId);
+    if (!workspace) {
+      return res.status(404).json({
+        success: false,
+        message: 'Workspace not found',
+      });
+    }
+
+    const note = await Note.create({
+      title: title.trim(),
+      description: description.trim(),
+      tags: tags || [],
+      category: category || 'shared',
+      color: color || 'yellow',
+      createdBy: req.user.userId,
+      workspace: workspaceId,
+      sharedWith: workspace.members.map((m) => m.userId),
+    });
+
+    await note.populate(['createdBy', 'workspace']);
+
+    logger.info(`Note created: ${note._id}`);
+
+    res.status(201).json({
+      success: true,
+      message: 'Note created successfully',
+      note,
+    });
+  } catch (error) {
+    logger.error(`Create note error: ${error.message}`);
+    res.status(500).json({
+      success: false,
+      message: 'Error creating note',
+      error: error.message,
+    });
+  }
+};
+
+exports.getNotes = async (req, res) => {
+  try {
+    const { workspaceId, search, category, tag, sort } = req.query;
+
+    let query = {};
+
+    if (workspaceId) {
+      query.workspace = workspaceId;
+    }
+
+    if (search) {
+      query.$text = { $search: search };
+    }
+
+    if (category) {
+      query.category = category;
+    }
+
+    if (tag) {
+      query.tags = tag;
+    }
+
+    let sortOption = {};
+    if (sort === 'newest') {
+      sortOption = { createdAt: -1 };
+    } else if (sort === 'oldest') {
+      sortOption = { createdAt: 1 };
+    } else if (sort === 'pinned') {
+      sortOption = { isPinned: -1, createdAt: -1 };
+    } else {
+      sortOption = { createdAt: -1 };
+    }
+
+    const notes = await Note.find(query)
+      .populate('createdBy', 'username fullName avatar')
+      .sort(sortOption)
+      .lean();
+
+    res.status(200).json({
+      success: true,
+      count: notes.length,
+      notes,
+    });
+  } catch (error) {
+    logger.error(`Get notes error: ${error.message}`);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching notes',
+      error: error.message,
+    });
+  }
+};
+
+exports.getNoteById = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const note = await Note.findById(id)
+      .populate('createdBy', 'username fullName avatar email')
+      .populate('workspace');
+
+    if (!note) {
+      return res.status(404).json({
+        success: false,
+        message: 'Note not found',
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      note,
+    });
+  } catch (error) {
+    logger.error(`Get note error: ${error.message}`);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching note',
+      error: error.message,
+    });
+  }
+};
+
+exports.updateNote = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { title, description, tags, category, color, isPinned } = req.body;
+
+    const note = await Note.findById(id);
+
+    if (!note) {
+      return res.status(404).json({
+        success: false,
+        message: 'Note not found',
+      });
+    }
+
+    // Check if user is creator
+    if (note.createdBy.toString() !== req.user.userId) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to update this note',
+      });
+    }
+
+    // Update fields
+    if (title) note.title = title.trim();
+    if (description) note.description = description.trim();
+    if (tags) note.tags = tags;
+    if (category) note.category = category;
+    if (color) note.color = color;
+    if (isPinned !== undefined) note.isPinned = isPinned;
+
+    await note.save();
+    await note.populate(['createdBy', 'workspace']);
+
+    logger.info(`Note updated: ${id}`);
+
+    res.status(200).json({
+      success: true,
+      message: 'Note updated successfully',
+      note,
+    });
+  } catch (error) {
+    logger.error(`Update note error: ${error.message}`);
+    res.status(500).json({
+      success: false,
+      message: 'Error updating note',
+      error: error.message,
+    });
+  }
+};
+
+exports.deleteNote = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const note = await Note.findById(id);
+
+    if (!note) {
+      return res.status(404).json({
+        success: false,
+        message: 'Note not found',
+      });
+    }
+
+    // Check if user is creator or workspace owner
+    if (note.createdBy.toString() !== req.user.userId) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to delete this note',
+      });
+    }
+
+    await Note.findByIdAndDelete(id);
+
+    logger.info(`Note deleted: ${id}`);
+
+    res.status(200).json({
+      success: true,
+      message: 'Note deleted successfully',
+    });
+  } catch (error) {
+    logger.error(`Delete note error: ${error.message}`);
+    res.status(500).json({
+      success: false,
+      message: 'Error deleting note',
+      error: error.message,
+    });
+  }
+};
+
+exports.searchNotes = async (req, res) => {
+  try {
+    const { query, workspaceId } = req.query;
+
+    if (!query || query.length < 2) {
+      return res.status(400).json({
+        success: false,
+        message: 'Search query must be at least 2 characters',
+      });
+    }
+
+    let searchQuery = {
+      $text: { $search: query },
+    };
+
+    if (workspaceId) {
+      searchQuery.workspace = workspaceId;
+    }
+
+    const notes = await Note.find(searchQuery)
+      .populate('createdBy', 'username fullName avatar')
+      .limit(20)
+      .lean();
+
+    res.status(200).json({
+      success: true,
+      count: notes.length,
+      notes,
+    });
+  } catch (error) {
+    logger.error(`Search notes error: ${error.message}`);
+    res.status(500).json({
+      success: false,
+      message: 'Error searching notes',
+      error: error.message,
+    });
+  }
+};

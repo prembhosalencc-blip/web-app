@@ -1,0 +1,54 @@
+const mongoose = require('mongoose');
+
+const workspaceSchema = new mongoose.Schema(
+  {
+    name: {
+      type: String,
+      required: [true, 'Please provide workspace name'],
+      trim: true,
+    },
+    description: {
+      type: String,
+      default: 'Shared workspace for collaborative planning',
+    },
+    owner: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
+    members: [
+      {
+        userId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: 'User',
+          required: true,
+        },
+        role: {
+          type: String,
+          enum: ['owner', 'editor', 'viewer'],
+          default: 'editor',
+        },
+        joinedAt: {
+          type: Date,
+          default: Date.now,
+        },
+      },
+    ],
+    isPublic: {
+      type: Boolean,
+      default: false,
+    },
+    invitationToken: {
+      type: String,
+      default: null,
+    },
+    settings: {
+      allowComments: { type: Boolean, default: true },
+      allowSharing: { type: Boolean, default: true },
+      allowNotifications: { type: Boolean, default: true },
+    },
+  },
+  { timestamps: true }
+);
+
+module.exports = mongoose.model('Workspace', workspaceSchema);
